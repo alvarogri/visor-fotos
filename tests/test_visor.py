@@ -86,6 +86,16 @@ class VisorTest(unittest.TestCase):
             visor.scan([str(self.photos)])
         self.assertGreater(visor.state["version"] - before, 1)
 
+    def test_no_admite_carpetas_repetidas(self):
+        sys.path.insert(0, str(ROOT))
+        import visor
+        a = os.path.abspath("fotos")
+        sub_a, b = os.path.join(a, "2020"), os.path.abspath("otras")
+        self.assertIsNone(visor.add_root([a], a))
+        self.assertIsNone(visor.add_root([a], sub_a))
+        self.assertEqual(visor.add_root([a], b), [a, b])
+        self.assertEqual(visor.add_root([sub_a, b], a), [b, a])
+
 
 if __name__ == "__main__":
     unittest.main()

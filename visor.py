@@ -66,6 +66,7 @@ PARTIAL_EVERY = 20  # segundos entre avances visibles durante la lectura
 state = {"scanning": False, "done": 0, "total": 0, "errors": 0, "version": 0, "message": ""}
 library = {"list": b"[]", "shots": {}, "files": {}}
 lock = threading.Lock()
+picking = threading.Lock()  # un solo selector de carpetas a la vez
 
 
 # int.bit_count no existe en Python 3.9 (el que trae macOS)
@@ -491,6 +492,51 @@ def reveal(path):
         subprocess.Popen(["xdg-open", os.path.dirname(path)])
 
 
+def pick_folder():
+    """Selector en un proceso aparte: Tk no funciona fuera del hilo principal."""
+    code = ("import json, tkinter\nfrom tkinter import filedialog\n"
+            "w = tkinter.Tk(); w.withdraw(); w.attributes('-topmost', True)\n"
+            "d = filedialog.askdirectory(parent=w, title='Añadir carpeta con fotos')\n"
+            "w.update(); print(json.dumps(d or ''))")
+    d = json.loads(subprocess.run([sys.executable, "-c", code], capture_output=True, check=True).stdout)
+    return os.path.normpath(d) if d else ""
+
+
+def add_root(roots, new):
+    """Lista de carpetas con `new`, o None si ya estaba incluida (saldrían fotos repetidas)."""
+    key = os.path.normcase(new)
+    if any(key == os.path.normcase(r) or inside(key, os.path.normcase(r)) for r in roots):
+        return None
+    return [r for r in roots if not inside(os.path.normcase(r), key)] + [new]
+
+
+def add_folder():
+    """Devuelve un aviso para la interfaz, o "" si no hay nada que decir."""
+    busy = "Espera a que termine la lectura para añadir otra carpeta."
+    if state["scanning"]:
+        return busy
+    if not picking.acquire(blocking=False):
+        return "La ventana para elegir carpeta ya está abierta."
+    try:
+        new = pick_folder()
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return "No se pudo abrir el selector de carpetas. Arranca el visor con --elegir."
+    finally:
+        picking.release()
+    if not new:
+        return ""
+    roots = add_root(Handler.roots, new)
+    if roots is None:
+        return "Esa carpeta ya está incluida."
+    if state["scanning"]:
+        return busy
+    state["scanning"] = True
+    Handler.roots = roots
+    CONFIG.write_text(json.dumps({"carpetas": roots}), encoding="utf-8")
+    threading.Thread(target=scan, args=(roots,), daemon=True).start()
+    return ""
+
+
 class Handler(BaseHTTPRequestHandler):
     roots = []
 
@@ -553,6 +599,8 @@ class Handler(BaseHTTPRequestHandler):
             if not state["scanning"]:
                 state["scanning"] = True
                 threading.Thread(target=scan, args=(self.roots,), daemon=True).start()
+        elif path == "/api/carpeta":
+            return self.send(200, json.dumps({"aviso": add_folder()}).encode())
         elif path.startswith("/api/abrir/"):
             rec = library["files"].get(path.rsplit("/", 1)[1])
             if rec:

@@ -24,6 +24,7 @@ de fotos.
 - **macOS:** si bloquea el archivo por venir de internet, ejecuta en Terminal
   `bash iniciar.sh` desde la carpeta del proyecto.
 - **Ubuntu/Debian:** puede hacer falta `sudo apt install python3-venv python3-tk`.
+- **Añadir carpetas:** botón «Añadir carpeta», cuando no esté leyendo fotos.
 - **Cambiar de carpetas:** añade `--elegir`, por ejemplo `bash iniciar.sh --elegir`.
 
 ## Cómo agrupa las versiones

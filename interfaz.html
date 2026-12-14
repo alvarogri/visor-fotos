@@ -56,6 +56,7 @@ aside h4{font:400 24px Georgia,serif;margin:12px 0 4px}
   <button data-tab="years">Años</button>
   <button data-tab="raw">RAW sin JPG</button>
   <span id="status"></span>
+  <button class="line" id="add">Añadir carpeta</button>
   <button class="line" id="rescan">Actualizar</button>
 </header>
 <main id="main"></main>
@@ -189,6 +190,11 @@ document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { tab = b
 $("#prev").onclick = () => show(pos - 1);
 $("#next").onclick = () => show(pos + 1);
 $("#rescan").onclick = () => fetch("/api/escanear", { method: "POST", headers: { "X-Visor": "1" } }).then(poll);
+$("#add").onclick = async () => {
+  const { aviso } = await (await fetch("/api/carpeta", { method: "POST", headers: { "X-Visor": "1" } })).json();
+  if (aviso) alert(aviso);
+  poll();
+};
 addEventListener("keydown", e => {
   if (!$("#viewer").classList.contains("open")) return;
   if (e.key === "Escape") close();
