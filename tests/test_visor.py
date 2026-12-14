@@ -7,6 +7,7 @@ import time
 import unittest
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image, ImageDraw
 
@@ -74,6 +75,16 @@ class VisorTest(unittest.TestCase):
 
         (self.photos / "final" / "segunda.jpg").unlink()
         self.assertEqual(len(self.run_once()[0]), 1)
+
+    def test_muestra_avances_durante_la_lectura(self):
+        sys.path.insert(0, str(ROOT))
+        import visor
+        self.data.mkdir()
+        with mock.patch.multiple(visor, DB=self.data / "i.sqlite", RESULT=self.data / "r.json",
+                                 THUMBS=self.data / "m", PARTIAL_EVERY=0):
+            before = visor.state["version"]
+            visor.scan([str(self.photos)])
+        self.assertGreater(visor.state["version"] - before, 1)
 
 
 if __name__ == "__main__":

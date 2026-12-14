@@ -206,7 +206,8 @@ async function poll() {
     if (st.version !== version) {
       version = st.version;
       shots = await (await fetch("/api/fotos")).json();
-      render();
+      // durante la lectura no se redibuja una cuadrícula abierta: se perdería la posición
+      if (!st.scanning || !$("#main .grid")) render();
       return poll();
     }
     if (st.scanning) timer = setTimeout(poll, 800);

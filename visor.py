@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -61,6 +62,7 @@ CONFIG = DATA_DIR / "config.json"
 RESULT = DATA_DIR / "resultado.json"  # emparejado ya calculado, para abrir rápido
 
 PORT = 8765
+PARTIAL_EVERY = 20  # segundos entre avances visibles durante la lectura
 state = {"scanning": False, "done": 0, "total": 0, "errors": 0, "version": 0, "message": ""}
 library = {"list": b"[]", "shots": {}, "files": {}}
 lock = threading.Lock()
@@ -267,6 +269,7 @@ def scan(roots):
         removed = set(old) - {p for p, _, _ in found}
         if removed:
             RESULT.unlink(missing_ok=True)  # si se corta a medias, se recalcula
+        due = time.monotonic() + PARTIAL_EVERY
         with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 2)) as pool:
             for i, rec in enumerate(pool.map(lambda a: read_file(*a), pending), 1):
                 records.append(rec)
@@ -276,6 +279,11 @@ def scan(roots):
                 state["done"] += 1
                 if i % 100 == 0:
                     db.commit()
+                if i < len(pending) and time.monotonic() >= due:
+                    start_at = time.monotonic()
+                    show_records(records, roots)  # sin guardar: RESULT solo vale completo
+                    # emparejar muchas fotos tarda: que no pase del 10 % del tiempo
+                    due = time.monotonic() + max(PARTIAL_EVERY, 10 * (time.monotonic() - start_at))
         for p in removed:
             db.execute("DELETE FROM files WHERE path = ?", (p,))
         db.commit()
@@ -413,10 +421,15 @@ def show_library(shots):
         state["version"] += 1
 
 
-def publish(records, roots):
+def show_records(records, roots):
     shots = build_shots(records, roots)
     library["files"] = {r["id"]: r for r in records}
     show_library(shots)
+    return shots
+
+
+def publish(records, roots):
+    shots = show_records(records, roots)
     tmp = RESULT.with_suffix(".tmp")
     tmp.write_text(json.dumps({"carpetas": roots, "fotos": shots}), encoding="utf-8")
     os.replace(tmp, RESULT)
