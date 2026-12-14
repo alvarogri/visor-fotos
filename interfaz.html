@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mis fotos</title>
+<style>
+:root{--bg:#111214;--panel:#1a1c1f;--line:#2b2e33;--ink:#ecebe7;--mute:#989a9f;--accent:#e8b060}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 "Segoe UI",system-ui,sans-serif}
+header{position:sticky;top:0;z-index:5;display:flex;gap:6px;align-items:center;padding:12px 24px;background:rgba(17,18,20,.93);border-bottom:1px solid var(--line);flex-wrap:wrap}
+header h1{font:600 20px Georgia,serif;margin-right:18px}
+button{font:inherit;color:var(--ink);background:none;border:1px solid transparent;border-radius:99px;padding:5px 14px;cursor:pointer}
+button:hover{background:var(--panel)}
+button.on{background:var(--accent);color:#1b1408}
+button.line{border-color:var(--line)}
+button:focus-visible,.tile:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#status{margin-left:auto;color:var(--mute);font-size:13px}
+main{padding:24px}
+h2{font:400 34px Georgia,serif;margin:4px 0 16px}
+h3{font:600 14px "Segoe UI",sans-serif;color:var(--mute);margin:28px 0 10px;text-transform:capitalize}
+.years{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:18px}
+.year{position:relative;aspect-ratio:3/2;border-radius:12px;overflow:hidden;cursor:pointer;background:var(--panel)}
+.year img{width:100%;height:100%;object-fit:cover;transition:transform .4s}
+.year:hover img{transform:scale(1.04)}
+.year div{position:absolute;inset:auto 0 0;padding:40px 18px 12px;background:linear-gradient(transparent,rgba(0,0,0,.82));display:flex;align-items:baseline;gap:12px}
+.year b{font:400 36px Georgia,serif}
+.year span{color:#cfcfcf;font-size:13px}
+.grid{display:flex;flex-wrap:wrap;gap:6px}
+.grid::after{content:"";flex-grow:1000000}
+.tile{position:relative;height:200px;cursor:pointer;background:var(--panel);border-radius:4px;overflow:hidden;content-visibility:auto}
+.tile img{width:100%;height:100%;object-fit:cover;display:block}
+.badge{position:absolute;right:6px;top:6px;background:rgba(0,0,0,.72);border-radius:99px;font-size:12px;padding:0 8px}
+.badge.raw{left:6px;right:auto;color:var(--accent)}
+.note{color:var(--mute);max-width:70ch;margin-bottom:8px}
+#viewer{position:fixed;inset:0;z-index:10;background:#08090a;display:none;grid-template-columns:1fr 330px}
+#viewer.open{display:grid}
+#stage{position:relative;min-width:0;min-height:0;display:flex;align-items:center;justify-content:center;padding:20px 60px}
+#stage img{max-width:100%;max-height:calc(100vh - 40px);object-fit:contain}
+.nav{position:absolute;top:50%;translate:0 -50%;font-size:30px;padding:10px 16px}
+#prev{left:6px}#next{right:6px}
+aside{background:var(--panel);padding:20px;overflow:auto}
+aside h4{font:400 24px Georgia,serif;margin:12px 0 4px}
+.v{display:flex;gap:10px;padding:8px;border:1px solid var(--line);border-radius:8px;margin-top:8px;cursor:pointer;text-align:left;width:100%}
+.v.on{border-color:var(--accent);background:none;color:var(--ink)}
+.v img{width:64px;height:64px;object-fit:cover;border-radius:4px;flex:none}
+.v small{display:block;color:var(--mute);word-break:break-all}
+@media(max-width:800px){#viewer{grid-template-columns:1fr;grid-template-rows:1fr 45%}.tile{height:130px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Mis fotos</h1>
+  <button data-tab="years">Años</button>
+  <button data-tab="raw">RAW sin JPG</button>
+  <span id="status"></span>
+  <button class="line" id="rescan">Actualizar</button>
+</header>
+<main id="main"></main>
+<div id="viewer" role="dialog" aria-modal="true">
+  <div id="stage">
+    <button class="nav" id="prev" aria-label="Anterior">‹</button>
+    <img id="big" alt="">
+    <button class="nav" id="next" aria-label="Siguiente">›</button>
+  </div>
+  <aside id="info"></aside>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const MONTHS = ["Sin mes","enero","febrero","marzo","abril","mayo","junio","julio","agosto","septiembre","octubre","noviembre","diciembre"];
+const mb = n => (n / 1048576).toFixed(1).replace(".", ",") + " MB";
+let shots = [], tab = "years", year = null, list = [], pos = 0, version = -1;
+
+function tile(s, i, items) {
+  const t = el("div", { className: "tile", tabIndex: 0, title: s.name });
+  const ratio = s.w && s.h ? s.w / s.h : 1.5;
+  const h = innerWidth <= 800 ? 130 : 200;
+  t.style.flex = `${ratio} 1 ${ratio * h}px`;
+  t.style.containIntrinsicSize = `${ratio * h}px ${h}px`;
+  t.append(el("img", { loading: "lazy", src: "/mini/" + s.cover, alt: s.name }));
+  if (s.n > 1) t.append(el("span", { className: "badge", textContent: s.n + " versiones" }));
+  if (!s.jpg) t.append(el("span", { className: "badge raw", textContent: "RAW" }));
+  t.onclick = () => open(items, i);
+  t.onkeydown = e => { if (e.key === "Enter") open(items, i); };
+  return t;
+}
+// las miniaturas se van añadiendo al bajar: hay años con miles de fotos
+let watchers = [];
+function grid(items) {
+  const box = el("div", { className: "grid" });
+  let next = 0;
+  const sentinel = el("div", { style: "height:1px;width:100%" });
+  const more = () => {
+    sentinel.before(...items.slice(next, next + 120).map((s, i) => tile(s, next + i, items)));
+    next += 120;
+    watcher.unobserve(sentinel);
+    if (next < items.length) watcher.observe(sentinel); else sentinel.remove();
+  };
+  const watcher = new IntersectionObserver(es => { if (es[0].isIntersecting) more(); }, { rootMargin: "1200px" });
+  watchers.push(watcher);
+  box.append(sentinel);
+  if (items.length <= 24) { more(); } else { box.style.minHeight = "200px"; watcher.observe(sentinel); }
+  return box;
+}
+
+function groupBy(items, key) {
+  const m = new Map();
+  for (const s of items) { const k = key(s); if (!m.has(k)) m.set(k, []); m.get(k).push(s); }
+  return m;
+}
+
+function render() {
+  const main = $("#main");
+  watchers.forEach(w => w.disconnect()); watchers = [];
+  main.replaceChildren();
+  document.querySelectorAll("[data-tab]").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
+  if (!shots.length) { main.append(el("p", { className: "note", textContent: "Todavía no hay fotos que mostrar. La primera lectura puede tardar; el avance aparece arriba." })); return; }
+  if (tab === "raw") {
+    const pending = shots.filter(s => !s.jpg);
+    main.append(el("h2", { textContent: `${pending.length} RAW sin JPG` }),
+      el("p", { className: "note", textContent: "Fotos de las que no he encontrado ningún JPG, ni por fecha de disparo ni por parecido. Agrupadas por la carpeta donde está el RAW." }));
+    const byFolder = [...groupBy(pending, s => s.folder)].sort((a, b) => b[0].localeCompare(a[0]));
+    for (const [folder, items] of byFolder) main.append(el("h3", { textContent: `${folder} · ${items.length}`, style: "text-transform:none" }), grid(items));
+    return;
+  }
+  const years = groupBy(shots, s => s.year);
+  if (year && years.has(year)) {
+    const back = el("button", { className: "line", textContent: "‹ Todos los años", onclick: () => { year = null; render(); } });
+    const items = years.get(year);
+    main.append(back, el("h2", { textContent: year }));
+    for (const [m, group] of groupBy(items, s => s.month)) main.append(el("h3", { textContent: `${MONTHS[m]} · ${group.length}` }), grid(group));
+    return;
+  }
+  const box = el("div", { className: "years" });
+  for (const [y, items] of [...years].sort((a, b) => b[0].localeCompare(a[0], "es", { numeric: true }))) {
+    const withJpg = items.filter(s => s.jpg);
+    const pool = withJpg.length ? withJpg : items;
+    const wide = pool.filter(s => s.w > s.h);
+    const cover = (wide.length ? wide : pool)[Math.floor((wide.length || pool.length) / 2)];
+    const card = el("button", { className: "year", style: "border-radius:12px;padding:0;border:0", onclick: () => { year = y; render(); scrollTo(0, 0); } },
+      el("img", { loading: "lazy", src: "/mini/" + cover.cover, alt: "" }),
+      el("div", {}, el("b", { textContent: y }), el("span", { textContent: `${items.length} fotos` })));
+    box.append(card);
+  }
+  main.append(box);
+}
+
+function open(items, i) { list = items; $("#viewer").classList.add("open"); document.body.style.overflow = "hidden"; show(i); }
+function close() { $("#viewer").classList.remove("open"); document.body.style.overflow = ""; }
+async function show(i) {
+  pos = (i + list.length) % list.length;
+  const wanted = pos;
+  const s = await (await fetch("/api/foto/" + list[pos].id)).json();
+  if (wanted !== pos || !s.files) return;
+  const info = $("#info");
+  const when = s.date ? new Date(s.date.replace(" ", "T")).toLocaleString("es-ES", { dateStyle: "long", timeStyle: "short" }) : "Sin fecha de disparo";
+  const model = s.files.find(f => f.model)?.model || "";
+  info.replaceChildren(el("button", { className: "line", textContent: "✕ Cerrar (Esc)", onclick: close }),
+    el("h4", { textContent: s.n === 1 ? "1 versión" : `${s.n} versiones` }),
+    el("p", { className: "note", textContent: `${s.jpg} editadas/JPG · ${s.raw} RAW` }),
+    el("p", { className: "note", textContent: [when, model].filter(Boolean).join(" · ") }));
+  const cards = s.files.map(f => {
+    const c = el("button", { className: "v" },
+      el("img", { src: "/mini/" + f.id, alt: "" }),
+      el("span", {}, el("strong", { textContent: (f.raw ? "RAW · " : "") + f.name }),
+        el("small", { textContent: [f.w ? `${f.w}×${f.h}${f.raw ? " (vista previa)" : ""}` : "", mb(f.size), f.how ? "emparejada " + f.how : "", f.error ? "no se pudo leer" : ""].filter(Boolean).join(" · ") }),
+        el("small", { textContent: f.path })));
+    c.onclick = () => pick(f, c);
+    c.style.borderRadius = "8px";
+    return c;
+  });
+  info.append(...cards);
+  pick(s.files[0], cards[0]);
+}
+function pick(f, card) {
+  document.querySelectorAll(".v").forEach(c => c.classList.toggle("on", c === card));
+  $("#big").src = "/vista/" + f.id;
+  $("#big").alt = f.name;
+  document.querySelector("#reveal")?.remove();
+  const b = el("button", { id: "reveal", className: "line", textContent: "Mostrar en la carpeta", style: "margin-top:12px",
+    onclick: () => fetch("/api/abrir/" + f.id, { method: "POST", headers: { "X-Visor": "1" } }) });
+  $("#info").append(b);
+}
+
+document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; year = null; render(); scrollTo(0, 0); });
+$("#prev").onclick = () => show(pos - 1);
+$("#next").onclick = () => show(pos + 1);
+$("#rescan").onclick = () => fetch("/api/escanear", { method: "POST", headers: { "X-Visor": "1" } }).then(poll);
+addEventListener("keydown", e => {
+  if (!$("#viewer").classList.contains("open")) return;
+  if (e.key === "Escape") close();
+  if (e.key === "ArrowLeft") show(pos - 1);
+  if (e.key === "ArrowRight") show(pos + 1);
+});
+
+let timer;
+async function poll() {
+  clearTimeout(timer);
+  try {
+    const st = await (await fetch("/api/estado")).json();
+    $("#status").textContent = st.scanning ? `${st.message} ${st.total ? st.done + " / " + st.total : ""}`
+      : st.message || `${shots.length} fotos${st.errors ? ` · ${st.errors} archivos no se pudieron leer` : ""}`;
+    if (st.version !== version) {
+      version = st.version;
+      shots = await (await fetch("/api/fotos")).json();
+      render();
+      return poll();
+    }
+    if (st.scanning) timer = setTimeout(poll, 800);
+  } catch {
+    $("#status").textContent = "El visor está cerrado. Vuelve a abrirlo.";
+  }
+}
+render();
+poll();
+</script>
+</body>
+</html>

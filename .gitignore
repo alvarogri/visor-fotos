@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+*.sqlite
+resultado.json
+config.json
+.DS_Store
+Thumbs.db
