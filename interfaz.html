@@ -38,6 +38,7 @@ h3{font:600 14px "Segoe UI",sans-serif;color:var(--mute);margin:28px 0 10px;text
 #viewer.open{display:grid}
 #stage{position:relative;min-width:0;min-height:0;display:flex;align-items:center;justify-content:center;padding:20px 60px}
 #stage img{max-width:100%;max-height:calc(100vh - 40px);object-fit:contain}
+#trash{margin:8px 0 0 8px;color:#f08a7a}
 .nav{position:absolute;top:50%;translate:0 -50%;font-size:30px;padding:10px 16px}
 #prev{left:6px}#next{right:6px}
 aside{background:var(--panel);padding:20px;overflow:auto}
@@ -84,8 +85,9 @@ function tile(s, i, items) {
   t.append(el("img", { loading: "lazy", src: "/mini/" + s.cover, alt: s.name }));
   if (s.n > 1) t.append(el("span", { className: "badge", textContent: s.n + " versiones" }));
   if (!s.jpg) t.append(el("span", { className: "badge raw", textContent: "RAW" }));
-  t.onclick = () => open(items, i);
-  t.onkeydown = e => { if (e.key === "Enter") open(items, i); };
+  t.onclick = () => open(items, items.indexOf(s));
+  t.onkeydown = e => { if (e.key === "Enter") open(items, items.indexOf(s)); };
+  s.el = t;
   return t;
 }
 // las miniaturas se van añadiendo al bajar: hay años con miles de fotos
@@ -95,7 +97,7 @@ function grid(items) {
   let next = 0;
   const sentinel = el("div", { style: "height:1px;width:100%" });
   const more = () => {
-    sentinel.before(...items.slice(next, next + 120).map((s, i) => tile(s, next + i, items)));
+    sentinel.before(...items.slice(next, next + 120).filter(s => !s.gone).map(s => tile(s, 0, items)));
     next += 120;
     watcher.unobserve(sentinel);
     if (next < items.length) watcher.observe(sentinel); else sentinel.remove();
@@ -151,8 +153,10 @@ function render() {
 
 function open(items, i) { list = items; $("#viewer").classList.add("open"); document.body.style.overflow = "hidden"; show(i); }
 function close() { $("#viewer").classList.remove("open"); document.body.style.overflow = ""; }
-async function show(i) {
+async function show(i, step = 1) {
+  if (list.every(s => s.gone)) return close();
   pos = (i + list.length) % list.length;
+  while (list[pos].gone) pos = (pos + step + list.length) % list.length;
   const wanted = pos;
   const s = await (await fetch("/api/foto/" + list[pos].id)).json();
   if (wanted !== pos || !s.files) return;
@@ -169,25 +173,48 @@ async function show(i) {
       el("span", {}, el("strong", { textContent: (f.raw ? "RAW · " : "") + f.name }),
         el("small", { textContent: [f.w ? `${f.w}×${f.h}${f.raw ? " (vista previa)" : ""}` : "", mb(f.size), f.how ? "emparejada " + f.how : "", f.error ? "no se pudo leer" : ""].filter(Boolean).join(" · ") }),
         el("small", { textContent: f.path })));
-    c.onclick = () => pick(f, c);
+    c.onclick = () => pick(f, c, s);
     c.style.borderRadius = "8px";
     return c;
   });
   info.append(...cards);
-  pick(s.files[0], cards[0]);
+  pick(s.files[0], cards[0], s);
 }
-function pick(f, card) {
+async function sendToTrash(f, s) {
+  const warn = [s.n === 1 ? "Es la ÚNICA versión de esta foto." : "",
+    f.raw ? "Es un archivo RAW." : "",
+    s.files.some(x => x.how) ? "Este grupo tiene versiones emparejadas solo por parecido: comprueba que es la misma foto." : ""];
+  if (!confirm(["¿Enviar a la Papelera?", f.path, ...warn].filter(Boolean).join("\n\n"))) return;
+  const item = list[pos];
+  const res = await (await fetch("/api/papelera/" + f.id, { method: "POST", headers: { "X-Visor": "1" } })).json();
+  if (res.aviso) return alert(res.aviso);
+  version = res.version;
+  const old = item.el;
+  if (res.foto) {
+    Object.assign(item, res.foto);
+    if (old) old.replaceWith(tile(item, 0, list));
+    show(pos);
+  } else {
+    item.gone = true;
+    shots = shots.filter(x => x !== item);
+    old?.remove();
+    show(pos + 1);
+  }
+  poll();
+}
+function pick(f, card, s) {
   document.querySelectorAll(".v").forEach(c => c.classList.toggle("on", c === card));
   $("#big").src = "/vista/" + f.id;
   $("#big").alt = f.name;
   document.querySelector("#reveal")?.remove();
+  document.querySelector("#trash")?.remove();
   const b = el("button", { id: "reveal", className: "line", textContent: "Mostrar en la carpeta", style: "margin-top:12px",
     onclick: () => fetch("/api/abrir/" + f.id, { method: "POST", headers: { "X-Visor": "1" } }) });
-  $("#info").append(b);
+  $("#info").append(b, el("button", { id: "trash", className: "line", textContent: "Enviar a la Papelera", onclick: () => sendToTrash(f, s) }));
 }
 
 document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; year = null; render(); scrollTo(0, 0); });
-$("#prev").onclick = () => show(pos - 1);
+$("#prev").onclick = () => show(pos - 1, -1);
 $("#next").onclick = () => show(pos + 1);
 $("#rescan").onclick = () => fetch("/api/escanear", { method: "POST", headers: { "X-Visor": "1" } }).then(poll);
 $("#add").onclick = async () => {
@@ -198,7 +225,7 @@ $("#add").onclick = async () => {
 addEventListener("keydown", e => {
   if (!$("#viewer").classList.contains("open")) return;
   if (e.key === "Escape") close();
-  if (e.key === "ArrowLeft") show(pos - 1);
+  if (e.key === "ArrowLeft") show(pos - 1, -1);
   if (e.key === "ArrowRight") show(pos + 1);
 });
 

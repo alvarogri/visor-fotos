@@ -30,6 +30,18 @@ def get(route):
         return json.load(r)
 
 
+def recycle_bin_items(path):
+    """Cuántos elementos hay en la Papelera de Windows de ese disco."""
+    import ctypes
+
+    class Info(ctypes.Structure):
+        _fields_ = [("cbSize", ctypes.c_ulong), ("size", ctypes.c_int64), ("items", ctypes.c_int64)]
+
+    info = Info(cbSize=ctypes.sizeof(Info))
+    ctypes.windll.shell32.SHQueryRecycleBinW(path.anchor, ctypes.byref(info))
+    return info.items
+
+
 class VisorTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -95,6 +107,28 @@ class VisorTest(unittest.TestCase):
         self.assertIsNone(visor.add_root([a], sub_a))
         self.assertEqual(visor.add_root([a], b), [a, b])
         self.assertEqual(visor.add_root([sub_a, b], a), [b, a])
+
+    def test_envia_una_version_a_la_papelera(self):
+        sys.path.insert(0, str(ROOT))
+        import visor
+        # dentro del HOME: en Linux /tmp no suele tener Papelera
+        with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
+            base = Path(tmp)
+            keep, drop = base / "f" / "a.jpg", base / "f" / "b.jpg"
+            photo(keep, "2020:03:01 10:00:00", (200, 30, 30))
+            photo(drop, "2020:03:01 10:00:00", (200, 30, 30))
+            with mock.patch.multiple(visor, DB=base / "i.sqlite", RESULT=base / "r.json", THUMBS=base / "m"):
+                visor.scan([str(base / "f")])
+                fid = visor.file_id(str(drop))
+                self.assertIn("No encuentro", visor.trash("0" * 16, [str(base / "f")])["aviso"])
+                before = recycle_bin_items(drop) if sys.platform == "win32" else 0
+                res = visor.trash(fid, [str(base / "f")])
+                if sys.platform == "win32":  # en la Papelera, no borrado del todo
+                    self.assertEqual(recycle_bin_items(drop), before + 1)
+            self.assertEqual(res["aviso"], "")
+            self.assertEqual(res["foto"]["n"], 1)
+            self.assertFalse(drop.exists())
+            self.assertTrue(keep.exists())
 
 
 if __name__ == "__main__":

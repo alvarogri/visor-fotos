@@ -1,7 +1,8 @@
 """Visor de fotos local: por años, con versiones de cada foto y RAW sin JPG.
 
-Nunca escribe, mueve ni borra nada en tus carpetas de fotos. La caché (miniaturas
-y base de datos) se guarda aparte.
+Nunca modifica tus fotos. Lo único que toca en tus carpetas es enviar a la
+Papelera un archivo cuando tú lo pides. La caché (miniaturas y base de datos) se
+guarda aparte.
 """
 import argparse
 import hashlib
@@ -66,6 +67,7 @@ PARTIAL_EVERY = 20  # segundos entre avances visibles durante la lectura
 state = {"scanning": False, "done": 0, "total": 0, "errors": 0, "version": 0, "message": ""}
 library = {"list": b"[]", "shots": {}, "files": {}}
 lock = threading.Lock()
+deleting = threading.Lock()
 picking = threading.Lock()  # un solo selector de carpetas a la vez
 
 
@@ -413,9 +415,7 @@ def build_shots(records, roots):
 
 
 def show_library(shots):
-    light = [dict({k: v for k, v in x.items() if k != "files"}, name=x["files"][0]["name"])
-             for x in shots]
-    body = json.dumps(light, separators=(",", ":")).encode()
+    body = json.dumps([light(x) for x in shots], separators=(",", ":")).encode()
     with lock:
         library["list"] = body
         library["shots"] = {x["id"]: x for x in shots}
@@ -490,6 +490,84 @@ def reveal(path):
         subprocess.Popen(["open", "-R", path])
     else:
         subprocess.Popen(["xdg-open", os.path.dirname(path)])
+
+
+def recycle_windows(path):
+    import ctypes
+    from ctypes import wintypes
+
+    if ctypes.windll.kernel32.GetDriveTypeW(os.path.splitdrive(path)[0] + "\\") != 3:
+        raise OSError("este disco no tiene Papelera (red o extraíble)")
+
+    class Op(ctypes.Structure):
+        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", ctypes.c_void_p),
+                    ("pTo", ctypes.c_void_p), ("fFlags", wintypes.WORD), ("aborted", wintypes.BOOL),
+                    ("mappings", ctypes.c_void_p), ("title", ctypes.c_void_p)]
+
+    source = ctypes.create_unicode_buffer(path + "\0")  # la lista acaba en doble nulo
+    # borrar (3) con: deshacer, sin ventana de progreso y AVISAR si fuera a ser definitivo
+    op = Op(wFunc=3, pFrom=ctypes.cast(source, ctypes.c_void_p), fFlags=0x40 | 0x4 | 0x400 | 0x4000)
+    code = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+    if code or op.aborted:
+        raise OSError(f"Windows no lo ha movido (código {code})")
+
+
+def move_to_trash(path):
+    """A la Papelera del sistema. Si no se puede, falla: nunca borra del todo."""
+    path = os.path.abspath(path)
+    if sys.platform == "win32":
+        recycle_windows(path)
+    elif sys.platform == "darwin":
+        script = ('function run(a) { ObjC.import("Foundation");'
+                  "if (!$.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError("
+                  '$.NSURL.fileURLWithPath(a[0]), null, null)) throw new Error("sin Papelera"); }')
+        subprocess.run(["osascript", "-l", "JavaScript", "-e", script, path], capture_output=True, check=True)
+    else:
+        subprocess.run(["gio", "trash", "--", path], capture_output=True, check=True)
+    if os.path.lexists(path):
+        raise OSError("el archivo sigue en su sitio")
+
+
+def without_file(shot, fid):
+    """La foto sin esa versión, o None si era la única."""
+    files = [f for f in shot["files"] if f["id"] != fid]
+    if not files:
+        return None
+    cover = files[0]  # build_shots deja primero los JPG, el más reciente delante
+    raws = sum(1 for f in files if f["raw"])
+    return dict(shot, id=cover["id"], cover=cover["id"], w=cover["w"], h=cover["h"], files=files,
+                n=len(files), raw=raws, jpg=len(files) - raws, folder=os.path.dirname(cover["path"]))
+
+
+def light(shot):
+    return dict({k: v for k, v in shot.items() if k != "files"}, name=shot["files"][0]["name"])
+
+
+def trash(fid, roots):
+    if state["scanning"]:
+        return {"aviso": "Espera a que termine la lectura para enviar fotos a la Papelera."}
+    with deleting:
+        rec = library["files"].get(fid)
+        shot = next((s for s in library["shots"].values() if any(f["id"] == fid for f in s["files"])), None)
+        if not rec or not shot or not any(inside(rec["path"], r) for r in roots):
+            return {"aviso": "No encuentro ese archivo. Pulsa Actualizar."}
+        try:
+            st = os.stat(rec["path"])
+            if (st.st_size, int(st.st_mtime)) != (rec["size"], rec["mtime"]):
+                return {"aviso": "El archivo ha cambiado en el disco. Pulsa Actualizar."}
+            move_to_trash(rec["path"])
+        except (OSError, subprocess.CalledProcessError) as e:
+            why = e if isinstance(e, OSError) else "el sistema no lo ha permitido"
+            return {"aviso": f"No se ha podido enviar a la Papelera: {why}. No se ha borrado."}
+        RESULT.unlink(missing_ok=True)  # el próximo arranque vuelve a emparejar
+        db = open_db()
+        db.execute("DELETE FROM files WHERE path = ?", (rec["path"],))
+        db.commit()
+        db.close()
+        del library["files"][fid]
+        new = without_file(shot, fid)
+        show_library([x for x in (new if s is shot else s for s in library["shots"].values()) if x])
+        return {"aviso": "", "foto": light(new) if new else None, "version": state["version"]}
 
 
 def pick_folder():
@@ -610,6 +688,8 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=scan, args=(self.roots,), daemon=True).start()
         elif path == "/api/carpeta":
             return self.send(200, json.dumps({"aviso": add_folder()}).encode())
+        elif path.startswith("/api/papelera/"):
+            return self.send(200, json.dumps(trash(path.rsplit("/", 1)[1], self.roots)).encode())
         elif path.startswith("/api/abrir/"):
             rec = library["files"].get(path.rsplit("/", 1)[1])
             if rec:

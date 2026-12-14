@@ -4,8 +4,12 @@ Visor local para colecciones grandes: navega por años y meses, agrupa las
 versiones de cada foto (JPG editados y RAW) y lista los RAW que todavía no
 tienen JPG, aunque los nombres de archivo no coincidan.
 
-Se ejecuta en tu ordenador y se ve en el navegador. **Solo lee tus fotos** y no
-sube nada a internet.
+Se ejecuta en tu ordenador y se ve en el navegador. No sube nada a internet y
+**no modifica tus fotos**.
+
+Al abrir una foto puedes **enviar a la Papelera** la versión que no quieras,
+de una en una y con confirmación. Si el disco no tiene Papelera (red o USB en
+Windows), no se borra. En Linux necesita `gio`.
 
 ## Instalación
 
