@@ -59,7 +59,7 @@ miniaturas.
 ## Qué archivos lee
 
 - Se salta las carpetas de programas instalados (las que tienen archivos
-  `.dll`) y todo lo que hay dentro, para no llenar el visor de iconos. Las
+  `.dll`, y las aplicaciones `.app` del Mac) y todo lo que hay dentro, para no llenar el visor de iconos. Las
   carpetas que eliges tú se leen siempre.
 - Las fotos cortadas (copias incompletas) se muestran con la parte que falta
   rellena de un color liso.

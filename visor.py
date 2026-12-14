@@ -310,7 +310,7 @@ def walk(roots):
                 dirs[:] = []  # un programa: ni sus iconos ni los de sus subcarpetas
                 continue
             dirs[:] = [d for d in dirs if d.lower() not in SKIP_DIRS
-                       and not d.lower().endswith(".photoslibrary")]
+                       and not d.lower().endswith((".photoslibrary", ".app"))]  # app del Mac
             for n in names:
                 if n.startswith("._"):
                     continue

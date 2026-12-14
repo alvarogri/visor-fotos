@@ -116,6 +116,7 @@ class VisorTest(unittest.TestCase):
         prog = self.photos / "programas" / "Editor"
         photo(prog / "iconos" / "icono.jpg", "2020:03:01 10:00:00", (0, 0, 0))
         (prog / "editor.dll").write_bytes(b"MZ")
+        photo(self.photos / "Editor.app" / "Contents" / "Resources" / "icono.jpg", "2020:03:01 10:00:00", (0, 0, 0))
         (self.photos / "movil").mkdir()
         (self.photos / "movil" / "app.apk").write_bytes(b"PK")  # copias del móvil sí
         photo(self.photos / "movil" / "foto.jpg", "2021:01:01 10:00:00", (0, 90, 0))
