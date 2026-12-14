@@ -493,7 +493,16 @@ def reveal(path):
 
 
 def pick_folder():
-    """Selector en un proceso aparte: Tk no funciona fuera del hilo principal."""
+    """Selector en un proceso aparte: Tk no funciona fuera del hilo principal.
+    Devuelve "" si se cancela."""
+    if sys.platform == "darwin":  # el de Tk sale pegado abajo y no se puede mover
+        r = subprocess.run(["osascript", "-e", "activate", "-e",
+                            'POSIX path of (choose folder with prompt "Elige una carpeta con fotos")'],
+                           capture_output=True)
+        if r.returncode and b"-128" not in r.stderr:  # -128: cancelado
+            r.check_returncode()
+        d = r.stdout.decode("utf-8").rstrip("\n")
+        return os.path.normpath(d) if d else ""
     code = ("import json, tkinter\nfrom tkinter import filedialog\n"
             "w = tkinter.Tk(); w.withdraw(); w.attributes('-topmost', True)\n"
             "d = filedialog.askdirectory(parent=w, title='Añadir carpeta con fotos')\n"
@@ -613,6 +622,9 @@ class Handler(BaseHTTPRequestHandler):
 def ask_folders():
     folders = []
     try:
+        if sys.platform == "darwin":  # una sola; las demás, con el botón «Añadir carpeta»
+            d = pick_folder()
+            return [d] if d else []
         import tkinter
         from tkinter import filedialog, messagebox
         win = tkinter.Tk()
@@ -623,7 +635,6 @@ def ask_folders():
                 folders.append(os.path.normpath(d))
             if not d or not messagebox.askyesno("Visor de fotos", "¿Añadir otra carpeta?"):
                 break
-        win.update()  # macOS: sin esto el último diálogo se queda pintado
         win.destroy()
     except Exception:
         d = input("Ruta de la carpeta de fotos (puedes arrastrarla aquí): ").strip()
