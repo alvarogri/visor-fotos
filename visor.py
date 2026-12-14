@@ -35,7 +35,8 @@ RAW_EXT = {".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".dng
            ".orf", ".rw2", ".raf", ".pef", ".srw", ".3fr", ".iiq", ".x3f"}
 IMG_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".psd"}
 SKIP_DIRS = {"$recycle.bin", "system volume information", ".trash", ".trashes",
-             ".spotlight-v100", ".thumbnails", "@eadir", "lost+found"}
+             ".spotlight-v100", ".thumbnails", "@eadir", "lost+found",
+             ".venv", "site-packages", "node_modules"}  # imágenes de programas, no fotos
 
 APP_DIR = Path(__file__).resolve().parent
 
