@@ -24,7 +24,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import exifread
-from PIL import Image, ImageOps
+from PIL import Image, ImageFile, ImageOps, UnidentifiedImageError
 
 try:
     import rawpy
@@ -32,6 +32,7 @@ except ImportError:  # sin rawpy no hay vista previa de los RAW
     rawpy = None
 
 Image.MAX_IMAGE_PIXELS = None  # panorámicas grandes: son tus propias fotos
+ImageFile.LOAD_TRUNCATED_IMAGES = True  # copia cortada: mejor media foto que ninguna
 
 RAW_EXT = {".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".dng",
            ".orf", ".rw2", ".raf", ".pef", ".srw", ".3fr", ".iiq", ".x3f"}
@@ -39,6 +40,8 @@ IMG_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".psd"}
 SKIP_DIRS = {"$recycle.bin", "system volume information", ".trash", ".trashes",
              ".spotlight-v100", ".thumbnails", "@eadir", "lost+found",
              ".venv", "site-packages", "node_modules"}  # imágenes de programas, no fotos
+PROGRAM_EXT = ".dll"  # carpeta de un programa instalado: sus iconos no son fotos
+HEIC_BRANDS = (b"heic", b"heix", b"heim", b"heis", b"mif1", b"msf1", b"avif")
 
 APP_DIR = Path(__file__).resolve().parent
 
@@ -64,7 +67,7 @@ RESULT = DATA_DIR / "resultado.json"  # emparejado ya calculado, para abrir ráp
 
 PORT = 8765
 PARTIAL_EVERY = 20  # segundos entre avances visibles durante la lectura
-state = {"scanning": False, "done": 0, "total": 0, "errors": 0, "version": 0, "message": ""}
+state = {"scanning": False, "done": 0, "total": 0, "errors": 0, "nofoto": 0, "version": 0, "message": ""}
 library = {"list": b"[]", "shots": {}, "files": {}}
 lock = threading.Lock()
 deleting = threading.Lock()
@@ -146,7 +149,14 @@ def raw_preview(path):
     Devuelve (imagen ya girada, exif de la vista previa)."""
     if rawpy is None:
         return None, {}
-    with rawpy.imread(path) as raw:
+    try:
+        raw = rawpy.imread(path)
+    except rawpy.LibRawFileUnsupportedError:  # con extensión de RAW pero es otra cosa (un JPG)
+        with Image.open(path) as src:
+            im = ImageOps.exif_transpose(src)
+            im.load()
+            return im, exif_from_pillow(src)
+    with raw:
         flip = raw.sizes.flip
         try:
             t = raw.extract_thumb()
@@ -163,6 +173,41 @@ def raw_preview(path):
             return (im.transpose(turn) if turn is not None else im), meta
         except (rawpy.LibRawNoThumbnailError, rawpy.LibRawUnsupportedThumbnailError):
             return Image.fromarray(raw.postprocess(half_size=True, use_camera_wb=True)), {}
+
+
+def psd_preview(path):
+    """PSD que Pillow no lee (16 bits): la miniatura que guarda Photoshop dentro.
+    Devuelve (imagen, (ancho, alto) del documento)."""
+    with open(path, "rb") as f:
+        head = f.read(26)
+        if head[:4] != b"8BPS":
+            raise UnidentifiedImageError("no es un PSD")
+        f.seek(int.from_bytes(f.read(4), "big"), 1)  # datos del modo de color
+        res = f.read(int.from_bytes(f.read(4), "big"))
+    i = 0
+    while i + 12 <= len(res) and res[i:i + 4] == b"8BIM":
+        rid = int.from_bytes(res[i + 4:i + 6], "big")
+        j = i + 6 + ((res[i + 6] + 2) & ~1)  # nombre: cadena Pascal de longitud par
+        size = int.from_bytes(res[j:j + 4], "big")
+        if rid == 1036:  # miniatura: 28 bytes de cabecera y un JPEG
+            im = Image.open(io.BytesIO(res[j + 4 + 28:j + 4 + size]))
+            im.load()
+            return im, (int.from_bytes(head[18:22], "big"), int.from_bytes(head[14:18], "big"))
+        i = j + 4 + size + (size & 1)
+    raise UnidentifiedImageError("PSD sin miniatura")
+
+
+def not_a_photo(path):
+    """Por qué un archivo con extensión de foto no lo es, o "" si parece una foto dañada."""
+    with open(path, "rb") as f:
+        head = f.read(64)
+    if not head:
+        return "vacío"
+    if head[4:8] == b"ftyp" and head[8:12] not in HEIC_BRANDS:
+        return "vídeo"
+    if head.lstrip()[:1] in (b"<", b"{"):
+        return "texto"
+    return ""
 
 
 def dhash(im):
@@ -197,7 +242,7 @@ def read_file(path, size, mtime):
     ext = os.path.splitext(path)[1].lower()
     fid = file_id(path)
     rec = {"id": fid, "path": path, "size": size, "mtime": mtime, "raw": ext in RAW_EXT,
-           "date": None, "subsec": "", "model": "", "w": 0, "h": 0, "hash": "", "error": ""}
+           "date": None, "subsec": "", "model": "", "w": 0, "h": 0, "hash": "", "error": "", "nofoto": ""}
     try:
         if rec["raw"]:
             rec.update(raw_meta(path))
@@ -206,6 +251,8 @@ def read_file(path, size, mtime):
                 rec[k] = rec[k] or v
             if im is not None:
                 rec["w"], rec["h"] = im.size
+        elif ext == ".psd" and not psd_readable(path):
+            im, (rec["w"], rec["h"]) = psd_preview(path)
         else:
             with Image.open(path) as src:
                 rec.update(exif_from_pillow(src))
@@ -220,8 +267,32 @@ def read_file(path, size, mtime):
             save_jpeg(im, thumb_path(fid), 480, 82)
             rec["hash"] = dhash(im)
     except Exception as e:
-        rec["error"] = f"{type(e).__name__}: {e}"[:200]
+        try:
+            rec["nofoto"] = not_a_photo(path)
+        except OSError:
+            pass
+        if not rec.get("nofoto"):
+            rec["error"] = f"{type(e).__name__}: {e}"[:200]
     return rec
+
+
+def psd_readable(path):
+    try:
+        with Image.open(path):
+            return True
+    except UnidentifiedImageError:
+        return False
+
+
+def open_photo(path, side):
+    """Imagen ya girada, reducida al decodificar si el formato lo permite."""
+    if path.lower().endswith(".psd") and not psd_readable(path):
+        return psd_preview(path)[0]
+    with Image.open(path) as src:
+        src.draft("RGB", (side, side))
+        im = ImageOps.exif_transpose(src)
+        im.load()
+    return im
 
 
 # ---------------------------------------------------------------- índice -----
@@ -235,6 +306,9 @@ def open_db():
 def walk(roots):
     for root in roots:
         for folder, dirs, names in os.walk(root):
+            if folder != root and any(n.lower().endswith(PROGRAM_EXT) for n in names):
+                dirs[:] = []  # un programa: ni sus iconos ni los de sus subcarpetas
+                continue
             dirs[:] = [d for d in dirs if d.lower() not in SKIP_DIRS
                        and not d.lower().endswith(".photoslibrary")]
             for n in names:
@@ -251,7 +325,7 @@ def walk(roots):
 
 
 def scan(roots):
-    state.update(scanning=True, done=0, total=0, errors=0, message="Buscando fotos…")
+    state.update(scanning=True, done=0, total=0, errors=0, nofoto=0, message="Buscando fotos…")
     try:
         missing = [r for r in roots if not os.path.isdir(r)]
         if missing:  # disco desconectado: no vaciar el índice
@@ -292,6 +366,7 @@ def scan(roots):
         db.commit()
         db.close()
         state["errors"] = sum(1 for r in records if r["error"])
+        state["nofoto"] = sum(1 for r in records if r.get("nofoto"))
         if removed or not RESULT.exists() or any(r != old.get(r["path"]) for r in records):
             state["message"] = "Emparejando versiones…"
             publish(records, roots)
@@ -358,7 +433,8 @@ def folder_year(path, roots):
 
 def build_shots(records, roots):
     moments, undated = {}, []
-    records = [dict(r, _h=int(r["hash"], 16) if r["hash"] else None) for r in records]
+    records = [dict(r, _h=int(r["hash"], 16) if r["hash"] else None)
+               for r in records if not r.get("nofoto")]  # vídeos y demás con extensión de foto
     for f in records:
         moments.setdefault(f["date"], []).append(f) if f["date"] else undated.append(f)
     shots, how = [], {}
@@ -415,6 +491,8 @@ def build_shots(records, roots):
 
 
 def show_library(shots):
+    # carpetas con algún RAW que sí tiene JPG: las demás pueden ser sesiones sin editar
+    library["edited"] = {os.path.dirname(f["path"]) for s in shots if s["jpg"] for f in s["files"] if f["raw"]}
     body = json.dumps([light(x) for x in shots], separators=(",", ":")).encode()
     with lock:
         library["list"] = body
@@ -473,10 +551,7 @@ def make_view(rec):
         if rec["raw"]:
             im, _ = raw_preview(rec["path"])
         else:
-            with Image.open(rec["path"]) as src:
-                src.draft("RGB", (2400, 2400))
-                im = ImageOps.exif_transpose(src)
-                im.load()
+            im = open_photo(rec["path"], 2400)
         tmp = dest.with_name(f"{dest.stem}-{threading.get_ident()}.tmp")
         save_jpeg(im, tmp, 2400, 90)
         os.replace(tmp, dest)
@@ -492,19 +567,20 @@ def reveal(path):
         subprocess.Popen(["xdg-open", os.path.dirname(path)])
 
 
-def recycle_windows(path):
+def recycle_windows(paths):
     import ctypes
     from ctypes import wintypes
 
-    if ctypes.windll.kernel32.GetDriveTypeW(os.path.splitdrive(path)[0] + "\\") != 3:
-        raise OSError("este disco no tiene Papelera (red o extraíble)")
+    for drive in {os.path.splitdrive(p)[0] for p in paths}:
+        if ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") != 3:
+            raise OSError("este disco no tiene Papelera (red o extraíble)")
 
     class Op(ctypes.Structure):
         _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", ctypes.c_void_p),
                     ("pTo", ctypes.c_void_p), ("fFlags", wintypes.WORD), ("aborted", wintypes.BOOL),
                     ("mappings", ctypes.c_void_p), ("title", ctypes.c_void_p)]
 
-    source = ctypes.create_unicode_buffer(path + "\0")  # la lista acaba en doble nulo
+    source = ctypes.create_unicode_buffer("\0".join(paths) + "\0")  # la lista acaba en doble nulo
     # borrar (3) con: deshacer, sin ventana de progreso y AVISAR si fuera a ser definitivo
     op = Op(wFunc=3, pFrom=ctypes.cast(source, ctypes.c_void_p), fFlags=0x40 | 0x4 | 0x400 | 0x4000)
     code = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
@@ -512,18 +588,25 @@ def recycle_windows(path):
         raise OSError(f"Windows no lo ha movido (código {code})")
 
 
-def move_to_trash(path):
-    """A la Papelera del sistema. Si no se puede, falla: nunca borra del todo."""
-    path = os.path.abspath(path)
+def send_to_trash(paths):
+    """A la Papelera del sistema, todos en una operación. Si no se puede, falla:
+    nunca borra del todo. Puede mover solo algunos: compruébalo después."""
+    paths = [os.path.abspath(p) for p in paths]
     if sys.platform == "win32":
-        recycle_windows(path)
+        recycle_windows(paths)
     elif sys.platform == "darwin":
-        script = ('function run(a) { ObjC.import("Foundation");'
-                  "if (!$.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError("
-                  '$.NSURL.fileURLWithPath(a[0]), null, null)) throw new Error("sin Papelera"); }')
-        subprocess.run(["osascript", "-l", "JavaScript", "-e", script, path], capture_output=True, check=True)
+        script = ('function run(a) { ObjC.import("Foundation"); var bad = 0;'
+                  "for (var i = 0; i < a.length; i++)"
+                  " if (!$.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError("
+                  '$.NSURL.fileURLWithPath(a[i]), null, null)) bad++;'
+                  ' if (bad) throw new Error("sin Papelera"); }')
+        subprocess.run(["osascript", "-l", "JavaScript", "-e", script, *paths], capture_output=True, check=True)
     else:
-        subprocess.run(["gio", "trash", "--", path], capture_output=True, check=True)
+        subprocess.run(["gio", "trash", "--", *paths], capture_output=True, check=True)
+
+
+def move_to_trash(path):
+    send_to_trash([path])
     if os.path.lexists(path):
         raise OSError("el archivo sigue en su sitio")
 
@@ -540,7 +623,10 @@ def without_file(shot, fid):
 
 
 def light(shot):
-    return dict({k: v for k, v in shot.items() if k != "files"}, name=shot["files"][0]["name"])
+    out = dict({k: v for k, v in shot.items() if k != "files"}, name=shot["files"][0]["name"])
+    if not shot["jpg"]:  # RAW sin JPG en una carpeta donde no se editó ninguno
+        out["sin_editar"] = shot["folder"] not in library.get("edited", ())
+    return out
 
 
 def trash(fid, roots):
@@ -559,15 +645,60 @@ def trash(fid, roots):
         except (OSError, subprocess.CalledProcessError) as e:
             why = e if isinstance(e, OSError) else "el sistema no lo ha permitido"
             return {"aviso": f"No se ha podido enviar a la Papelera: {why}. No se ha borrado."}
-        RESULT.unlink(missing_ok=True)  # el próximo arranque vuelve a emparejar
-        db = open_db()
-        db.execute("DELETE FROM files WHERE path = ?", (rec["path"],))
-        db.commit()
-        db.close()
-        del library["files"][fid]
+        forget({fid})
         new = without_file(shot, fid)
-        show_library([x for x in (new if s is shot else s for s in library["shots"].values()) if x])
         return {"aviso": "", "foto": light(new) if new else None, "version": state["version"]}
+
+
+def forget(fids):
+    """Quita del índice y de lo que se ve los archivos que ya están en la Papelera."""
+    RESULT.unlink(missing_ok=True)  # el próximo arranque vuelve a emparejar
+    db = open_db()
+    db.executemany("DELETE FROM files WHERE path = ?", [(library["files"][f]["path"],) for f in fids])
+    db.commit()
+    db.close()
+    for f in fids:
+        del library["files"][f]
+    shots = []
+    for s in library["shots"].values():
+        for f in [f["id"] for f in s["files"] if f["id"] in fids]:
+            s = s and without_file(s, f)
+        if s:
+            shots.append(s)
+    show_library(shots)
+
+
+def trash_folder(folder, n, roots):
+    """Los RAW sin JPG de una carpeta, a la Papelera. `n`: cuántas fotos veía la interfaz."""
+    if state["scanning"]:
+        return {"aviso": "Espera a que termine la lectura para enviar fotos a la Papelera."}
+    with deleting:
+        shots = [s for s in library["shots"].values() if not s["jpg"] and s["folder"] == folder]
+        if not shots or len(shots) != n:
+            return {"aviso": "La carpeta ha cambiado desde que la abriste. Pulsa Actualizar."}
+        # solo los de esta carpeta: si hay una copia del RAW en otra, se queda
+        recs = [library["files"].get(f["id"]) for s in shots for f in s["files"]
+                if f["raw"] and os.path.dirname(f["path"]) == folder]
+        if not recs or not all(r and any(inside(r["path"], x) for x in roots) for r in recs):
+            return {"aviso": "No encuentro esos archivos. Pulsa Actualizar."}
+        try:
+            for r in recs:
+                st = os.stat(r["path"])
+                if (st.st_size, int(st.st_mtime)) != (r["size"], r["mtime"]):
+                    return {"aviso": "Algún archivo ha cambiado en el disco. Pulsa Actualizar. No se ha borrado nada."}
+        except OSError:
+            return {"aviso": "Falta algún archivo en el disco. Pulsa Actualizar. No se ha borrado nada."}
+        why = ""
+        try:
+            send_to_trash([r["path"] for r in recs])
+        except (OSError, subprocess.CalledProcessError) as e:
+            why = f": {e}" if isinstance(e, OSError) else ": el sistema no lo ha permitido"
+        gone = {r["id"] for r in recs if not os.path.lexists(r["path"])}
+        if gone:
+            forget(gone)
+        left = len(recs) - len(gone)
+        aviso = f"No se han podido enviar {left} de {len(recs)} archivos a la Papelera{why}. Esos no se han borrado." if left else ""
+        return {"aviso": aviso, "enviados": len(gone), "version": state["version"]}
 
 
 def pick_folder():
@@ -688,6 +819,13 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=scan, args=(self.roots,), daemon=True).start()
         elif path == "/api/carpeta":
             return self.send(200, json.dumps({"aviso": add_folder()}).encode())
+        elif path == "/api/papelera-carpeta":
+            try:
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+                folder, n = str(body["carpeta"]), int(body["n"])
+            except (ValueError, KeyError, TypeError):
+                return self.send(400, b"{}")
+            return self.send(200, json.dumps(trash_folder(folder, n, self.roots)).encode())
         elif path.startswith("/api/papelera/"):
             return self.send(200, json.dumps(trash(path.rsplit("/", 1)[1], self.roots)).encode())
         elif path.startswith("/api/abrir/"):

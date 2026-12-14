@@ -27,6 +27,16 @@ h3{font:600 14px "Segoe UI",sans-serif;color:var(--mute);margin:28px 0 10px;text
 .year div{position:absolute;inset:auto 0 0;padding:40px 18px 12px;background:linear-gradient(transparent,rgba(0,0,0,.82));display:flex;align-items:baseline;gap:12px}
 .year b{font:400 36px Georgia,serif}
 .year span{color:#cfcfcf;font-size:13px}
+button.year{padding:0;border:0;border-radius:12px;text-align:left}
+.year .alert{position:absolute;top:10px;left:10px;margin:0;background:rgba(0,0,0,.72)}
+.year.folder div{flex-direction:column;align-items:flex-start;gap:0}
+.year.folder b{font-size:22px;line-height:1.2;overflow-wrap:anywhere}
+.year.folder small{color:#bdbdbd;font-size:12px;overflow-wrap:anywhere}
+.crumbs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+.path{color:var(--mute);font-size:13px;overflow-wrap:anywhere;margin-bottom:12px}
+.danger{color:#f08a7a;border-color:#5a3230}
+.danger:disabled{opacity:.6;cursor:wait}
+.tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 18px}
 .grid{display:flex;flex-wrap:wrap;gap:6px}
 .grid::after{content:"";flex-grow:1000000}
 .tile{position:relative;height:200px;cursor:pointer;background:var(--panel);border-radius:4px;overflow:hidden;content-visibility:auto}
@@ -34,6 +44,7 @@ h3{font:600 14px "Segoe UI",sans-serif;color:var(--mute);margin:28px 0 10px;text
 .badge{position:absolute;right:6px;top:6px;background:rgba(0,0,0,.72);border-radius:99px;font-size:12px;padding:0 8px}
 .badge.raw{left:6px;right:auto;color:var(--accent)}
 .note{color:var(--mute);max-width:70ch;margin-bottom:8px}
+.alert{margin-left:10px;padding:1px 9px;border:1px solid var(--accent);border-radius:99px;color:var(--accent);font-weight:400;font-size:12px}
 #viewer{position:fixed;inset:0;z-index:10;background:#08090a;display:none;grid-template-columns:1fr 330px}
 #viewer.open{display:grid}
 #stage{position:relative;min-width:0;min-height:0;display:flex;align-items:center;justify-content:center;padding:20px 60px}
@@ -74,7 +85,7 @@ const $ = s => document.querySelector(s);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const MONTHS = ["Sin mes","enero","febrero","marzo","abril","mayo","junio","julio","agosto","septiembre","octubre","noviembre","diciembre"];
 const mb = n => (n / 1048576).toFixed(1).replace(".", ",") + " MB";
-let shots = [], tab = "years", year = null, list = [], pos = 0, version = -1;
+let shots = [], tab = "years", year = null, rawYear = null, rawFolder = null, list = [], pos = 0, version = -1;
 
 function tile(s, i, items) {
   const t = el("div", { className: "tile", tabIndex: 0, title: s.name });
@@ -121,14 +132,7 @@ function render() {
   main.replaceChildren();
   document.querySelectorAll("[data-tab]").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
   if (!shots.length) { main.append(el("p", { className: "note", textContent: "Todavía no hay fotos que mostrar. La primera lectura puede tardar; el avance aparece arriba." })); return; }
-  if (tab === "raw") {
-    const pending = shots.filter(s => !s.jpg);
-    main.append(el("h2", { textContent: `${pending.length} RAW sin JPG` }),
-      el("p", { className: "note", textContent: "Fotos de las que no he encontrado ningún JPG, ni por fecha de disparo ni por parecido. Agrupadas por la carpeta donde está el RAW." }));
-    const byFolder = [...groupBy(pending, s => s.folder)].sort((a, b) => b[0].localeCompare(a[0]));
-    for (const [folder, items] of byFolder) main.append(el("h3", { textContent: `${folder} · ${items.length}`, style: "text-transform:none" }), grid(items));
-    return;
-  }
+  if (tab === "raw") return renderRaw(main);
   const years = groupBy(shots, s => s.year);
   if (year && years.has(year)) {
     const back = el("button", { className: "line", textContent: "‹ Todos los años", onclick: () => { year = null; render(); } });
@@ -143,12 +147,94 @@ function render() {
     const pool = withJpg.length ? withJpg : items;
     const wide = pool.filter(s => s.w > s.h);
     const cover = (wide.length ? wide : pool)[Math.floor((wide.length || pool.length) / 2)];
-    const card = el("button", { className: "year", style: "border-radius:12px;padding:0;border:0", onclick: () => { year = y; render(); scrollTo(0, 0); } },
-      el("img", { loading: "lazy", src: "/mini/" + cover.cover, alt: "" }),
-      el("div", {}, el("b", { textContent: y }), el("span", { textContent: `${items.length} fotos` })));
-    box.append(card);
+    box.append(card(cover, y, [`${items.length} fotos`], () => { year = y; render(); }));
   }
   main.append(box);
+}
+
+function middle(items) {
+  const wide = items.filter(s => s.w > s.h);
+  const pool = wide.length ? wide : items;
+  return pool[Math.floor(pool.length / 2)];
+}
+function card(cover, title, sub, onclick, alertText, extra = "") {
+  const c = el("button", { className: "year " + extra, onclick: () => { onclick(); scrollTo(0, 0); } },
+    el("img", { loading: "lazy", src: "/mini/" + cover.cover, alt: "" }),
+    el("div", {}, el("b", { textContent: title }), ...sub.map(t => el(extra ? "small" : "span", { textContent: t }))));
+  if (alertText) c.append(el("span", { className: "alert", textContent: alertText }));
+  return c;
+}
+const plural = (n, one, many) => `${n.toLocaleString("es-ES")} ${n === 1 ? one : many}`;
+
+// RAW sin JPG: años, luego carpetas (sesiones), luego las fotos de una carpeta
+function renderRaw(main) {
+  const pending = shots.filter(s => !s.jpg);
+  const folders = [...groupBy(pending, s => s.folder)].map(([path, items]) => {
+    const parts = path.split(/[\\/]/).filter(Boolean);
+    const years = [...groupBy(items, s => s.year)].sort((a, b) => b[1].length - a[1].length);
+    return { path, items, name: parts.pop() || path, parent: parts.join("/"), year: years[0][0],
+             unedited: items.some(s => s.sin_editar) };
+  });
+  const back = (text, fn) => el("button", { className: "line", textContent: "‹ " + text, onclick: () => { fn(); render(); scrollTo(0, 0); } });
+
+  const f = rawFolder && folders.find(x => x.path === rawFolder);
+  if (f) {
+    const del = el("button", { className: "line danger", textContent: `Enviar a la Papelera las ${plural(f.items.length, "foto", "fotos")}` });
+    del.onclick = () => trashFolder(f, del);
+    main.append(el("div", { className: "crumbs" }, back("Años", () => { rawYear = rawFolder = null; }), back(f.year, () => { rawFolder = null; })),
+      el("h2", { textContent: f.name }), el("p", { className: "path", textContent: f.path }),
+      el("div", { className: "tools" }, el("span", { className: "note", style: "margin:0", textContent: plural(f.items.length, "RAW sin JPG", "RAW sin JPG") }),
+        f.unedited ? el("span", { className: "alert", style: "margin:0", textContent: "⚠ posible sesión sin editar" }) : "", del),
+      grid(f.items));
+    return;
+  }
+  rawFolder = null;
+  const byYear = groupBy(folders, x => x.year);
+  if (rawYear && byYear.has(rawYear)) {
+    const inYear = byYear.get(rawYear).sort((a, b) => a.name.localeCompare(b.name, "es", { numeric: true }));
+    main.append(el("div", { className: "crumbs" }, back("Años", () => { rawYear = null; })),
+      el("h2", { textContent: `RAW sin JPG · ${rawYear}` }));
+    for (const [title, group] of [["Posibles sesiones sin editar", inYear.filter(x => x.unedited)],
+                                  ["Carpetas con alguna foto editada", inYear.filter(x => !x.unedited)]]) {
+      if (!group.length) continue;
+      const box = el("div", { className: "years" });
+      for (const x of group) box.append(card(middle(x.items), x.name, [x.parent, plural(x.items.length, "RAW", "RAW")],
+        () => { rawFolder = x.path; render(); }, x.unedited ? "⚠ sin editar" : "", "folder"));
+      main.append(el("h3", { textContent: `${title} · ${group.length}` }), box);
+    }
+    return;
+  }
+  rawYear = null;
+  const unedited = folders.filter(x => x.unedited);
+  main.append(el("h2", { textContent: `${pending.length.toLocaleString("es-ES")} RAW sin JPG` }),
+    el("p", { className: "note", textContent: "Fotos de las que no he encontrado ningún JPG, ni por fecha de disparo ni por parecido. Elige un año y luego una carpeta." }),
+    unedited.length ? el("p", { className: "note" }, el("span", { className: "alert", style: "margin:0 8px 0 0", textContent: "⚠ posible sesión sin editar" }),
+      `${plural(unedited.length, "carpeta", "carpetas")} en las que ningún RAW tiene JPG.`) : "");
+  const box = el("div", { className: "years" });
+  for (const [y, group] of [...byYear].sort((a, b) => b[0].localeCompare(a[0], "es", { numeric: true }))) {
+    const items = group.flatMap(x => x.items);
+    const n = group.filter(x => x.unedited).length;
+    box.append(card(middle(items), y, [`${plural(items.length, "RAW", "RAW")} · ${plural(group.length, "carpeta", "carpetas")}`],
+      () => { rawYear = y; render(); }, n ? `⚠ ${n} sin editar` : ""));
+  }
+  main.append(box);
+}
+async function trashFolder(f, button) {
+  const text = [`¿Enviar a la Papelera las ${plural(f.items.length, "foto RAW", "fotos RAW")} sin JPG de esta carpeta?`, f.path,
+    "Son RAW de los que no he encontrado ninguna versión en JPG. Las fotos con JPG y las copias que estén en otras carpetas no se tocan.",
+    "Podrás recuperarlas desde la Papelera del sistema."].join("\n\n");
+  if (!confirm(text)) return;
+  button.disabled = true;
+  button.textContent = "Enviando a la Papelera…";
+  try {
+    const res = await (await fetch("/api/papelera-carpeta", { method: "POST", headers: { "X-Visor": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({ carpeta: f.path, n: f.items.length }) })).json();
+    if (res.aviso) alert(res.aviso);
+  } catch {
+    alert("No se ha podido contactar con el visor.");
+  }
+  await poll();
+  render();
 }
 
 function open(items, i) { list = items; $("#viewer").classList.add("open"); document.body.style.overflow = "hidden"; show(i); }
@@ -213,7 +299,7 @@ function pick(f, card, s) {
   $("#info").append(b, el("button", { id: "trash", className: "line", textContent: "Enviar a la Papelera", onclick: () => sendToTrash(f, s) }));
 }
 
-document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; year = null; render(); scrollTo(0, 0); });
+document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; year = rawYear = rawFolder = null; render(); scrollTo(0, 0); });
 $("#prev").onclick = () => show(pos - 1, -1);
 $("#next").onclick = () => show(pos + 1);
 $("#rescan").onclick = () => fetch("/api/escanear", { method: "POST", headers: { "X-Visor": "1" } }).then(poll);
@@ -235,7 +321,7 @@ async function poll() {
   try {
     const st = await (await fetch("/api/estado")).json();
     $("#status").textContent = st.scanning ? `${st.message} ${st.total ? st.done + " / " + st.total : ""}`
-      : st.message || `${shots.length} fotos${st.errors ? ` · ${st.errors} archivos no se pudieron leer` : ""}`;
+      : st.message || `${shots.length} fotos${st.errors ? ` · ${st.errors} archivos no se pudieron leer` : ""}${st.nofoto ? ` · ${st.nofoto} con extensión de foto no son fotos (vídeos, vacíos…)` : ""}`;
     if (st.version !== version) {
       version = st.version;
       shots = await (await fetch("/api/fotos")).json();

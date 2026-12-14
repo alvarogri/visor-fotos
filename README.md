@@ -8,7 +8,8 @@ Se ejecuta en tu ordenador y se ve en el navegador. No sube nada a internet y
 **no modifica tus fotos**.
 
 Al abrir una foto puedes **enviar a la Papelera** la versión que no quieras,
-de una en una y con confirmación. Si el disco no tiene Papelera (red o USB en
+con confirmación. En «RAW sin JPG» también puedes enviar de una vez los RAW
+sin JPG de una carpeta. Si el disco no tiene Papelera (red o USB en
 Windows), no se borra. En Linux necesita `gio`.
 
 ## Instalación
@@ -38,6 +39,9 @@ de fotos.
 3. Si un JPG perdió los metadatos, solo por parecido (aparece marcado). Un
    recorte o una edición fuerte puede no reconocerse.
 
+En «RAW sin JPG» los RAW van por años y, dentro de cada año, por carpetas. Si
+ningún RAW de una carpeta tiene JPG, se marca como «posible sesión sin editar».
+
 ## Dónde guarda sus datos
 
 Miniaturas, índice y entorno de Python van fuera de tus carpetas de fotos.
@@ -51,6 +55,17 @@ Con decenas de miles de fotos pueden ocupar varios GB.
 
 La variable de entorno `VISOR_DATA` permite elegir otra para el índice y las
 miniaturas.
+
+## Qué archivos lee
+
+- Se salta las carpetas de programas instalados (las que tienen archivos
+  `.dll`) y todo lo que hay dentro, para no llenar el visor de iconos. Las
+  carpetas que eliges tú se leen siempre.
+- Las fotos cortadas (copias incompletas) se muestran con la parte que falta
+  rellena de un color liso.
+- De los PSD de 16 bits muestra la miniatura que guarda Photoshop.
+- Los vídeos, archivos vacíos y de texto con extensión de foto no se muestran
+  ni cuentan como errores.
 
 ## Limitaciones
 
