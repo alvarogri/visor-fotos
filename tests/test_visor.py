@@ -53,6 +53,8 @@ class VisorTest(unittest.TestCase):
                 except OSError:
                     continue
                 if not state["scanning"]:
+                    with urllib.request.urlopen(URL + "/favicon.ico", timeout=5) as r:
+                        self.assertEqual(r.read(4), b"\x00\x00\x01\x00")
                     detail = [get("/api/foto/" + s["id"]) for s in shots]
                     return shots, detail
             self.fail("el visor no terminó de leer las fotos")

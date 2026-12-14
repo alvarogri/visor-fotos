@@ -505,6 +505,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/":
                 self.send(200, (APP_DIR / "interfaz.html").read_bytes(), "text/html; charset=utf-8")
+            elif path == "/favicon.ico":
+                self.send(200, (APP_DIR / "favicon.ico").read_bytes(), "image/x-icon", cache=True)
             elif path == "/api/estado":
                 self.send(200, json.dumps(state).encode())
             elif path == "/api/fotos":
