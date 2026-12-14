@@ -561,6 +561,7 @@ def ask_folders():
                 folders.append(os.path.normpath(d))
             if not d or not messagebox.askyesno("Visor de fotos", "¿Añadir otra carpeta?"):
                 break
+        win.update()  # macOS: sin esto el último diálogo se queda pintado
         win.destroy()
     except Exception:
         d = input("Ruta de la carpeta de fotos (puedes arrastrarla aquí): ").strip()
